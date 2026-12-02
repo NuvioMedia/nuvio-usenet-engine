@@ -4,14 +4,47 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, feat/ios-library]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the library for this commit's source if no release has it yet
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    name: Release for this source
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      publish: ${{ steps.tag.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name the release after the source digest
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ github.event_name == 'push' || inputs.publish == true }}
+        run: |
+          digest="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from check_prebuilts import source_digest; print(source_digest()[:16])')"
+          tag="usenet-ios-$digest"
+          publish=false
+          # Releases are never replaced: a source that already has one is not built again.
+          if [[ "$WANTED" == true ]] && ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            publish=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "$tag, publish: $publish"
+
   xcframework:
+    needs: release
+    # On main, only a source without a release is built.
+    if: github.event_name != 'push' || needs.release.outputs.publish == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -46,3 +79,27 @@ jobs:
           path: |
             build/ios/NuvioUsenet.xcframework.zip
             build/ios/NuvioUsenet.xcframework.zip.sha256
+
+  publish:
+    needs: [release, xcframework]
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NuvioUsenet.xcframework
+          path: out
+      - name: Publish the tested library
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          cd out
+          sha256sum -c NuvioUsenet.xcframework.zip.sha256
+          checksum="$(cut -d ' ' -f 1 NuvioUsenet.xcframework.zip.sha256)"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Usenet iOS library ${TAG#usenet-ios-}" \
+            --notes "NuvioUsenet.xcframework for iOS 16.1+ devices and simulators, built and run in a simulator from $GITHUB_SHA. SHA-256 of the zip: $checksum." \
+            NuvioUsenet.xcframework.zip NuvioUsenet.xcframework.zip.sha256

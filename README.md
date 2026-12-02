@@ -8,7 +8,8 @@ The canonical source and Android release repository is
 The engine turns an NZB and NNTP provider configuration into seekable HTTP media
 streams. It includes pipelined NNTP connections, SIMD yEnc decoding, lazy archive
 handling, file and episode selection, subtitles, and bounded in-memory article
-caching. Android binaries are distributed as versioned GitHub Release assets.
+caching. Android binaries and the iOS library are distributed as versioned GitHub
+Release assets.
 
 This is a standalone sidecar process. The NuvioTV application supplies its
 settings, indexer searches, UI and player integration separately. See
@@ -89,6 +90,26 @@ Each release contains `libnuvio_usenet-<abi>.so` for `arm64-v8a`, `armeabi-v7a`,
 API 24 with 16 KiB page alignment. Their `.so` names allow Android to install them
 in the executable native library directory; they are launched, not loaded via
 JNI.
+
+## iOS library
+
+iOS apps cannot start a process, so `cmd/nuvio-usenet-ios` builds the same engine
+as a static library. `nuvio_usenet_start` takes the bootstrap record the Android
+executable reads on stdin and returns its readiness record, `nuvio_usenet_stop`
+closes the server and its sessions, and `nuvio_usenet_free` releases a returned
+record ([nuvio_usenet.h](cmd/nuvio-usenet-ios/nuvio_usenet.h)). On macOS with
+Xcode, Go and CMake:
+
+```sh
+bash scripts/build_ios.sh
+```
+
+This builds `build/ios/NuvioUsenet.xcframework` for iOS 16.1+ devices and
+simulators, and its zip with a SHA-256 file. The **iOS library** workflow builds
+it and runs it in a simulator for every pull request. On `main` it publishes the
+zip as release `usenet-ios-<source16>`, named after the same source digest as the
+Android manifest, when no release has that source yet. Releases are never
+replaced: apps pin a tag and the zip's checksum.
 
 ## Using the engine in NuvioTV
 
