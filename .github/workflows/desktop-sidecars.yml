@@ -1,0 +1,139 @@
+name: Desktop sidecars
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the sidecars for this commit's source if no release has them yet
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release for this source
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      publish: ${{ steps.tag.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name the release after the source digest
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ github.event_name == 'push' || inputs.publish == true }}
+        run: |
+          digest="$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from check_prebuilts import source_digest; print(source_digest()[:16])')"
+          tag="usenet-desktop-$digest"
+          publish=false
+          # Releases are never replaced: a source that already has one is not built again.
+          if [[ "$WANTED" == true ]] && ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            publish=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "$tag, publish: $publish"
+
+  sidecar:
+    name: ${{ matrix.target }}
+    needs: release
+    # On main, only a source without a release is built.
+    if: github.event_name != 'push' || needs.release.outputs.publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The runners Nuvio Desktop's own release builds use; Linux uses the
+          # oldest one so the binary needs the oldest glibc.
+          - target: windows-x64
+            runner: windows-2022
+            binary: nuvio-usenet-windows-x64.exe
+          - target: macos-arm64
+            runner: macos-15
+            binary: nuvio-usenet-macos-arm64
+          - target: macos-x64
+            runner: macos-15-intel
+            binary: nuvio-usenet-macos-x64
+          - target: linux-x64
+            runner: ubuntu-22.04
+            binary: nuvio-usenet-linux-x64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Use MinGW-w64 for cgo
+        if: runner.os == 'Windows'
+        # Other compilers on the runner's PATH must not build or link the sidecar.
+        run: echo 'C:\mingw64\bin' >> "$GITHUB_PATH"
+      - name: Show toolchain
+        run: |
+          go version
+          cmake --version | head -n 1
+          if [[ "$RUNNER_OS" == macOS ]]; then xcodebuild -version | head -n 1; else command -v gcc; gcc --version | head -n 1; fi
+      - name: Build the sidecar and check what it links
+        run: python scripts/build_desktop.py --target ${{ matrix.target }}
+      - name: Start it the way the app does
+        run: python tests/desktop/smoke.py build/desktop/${{ matrix.binary }}
+      - name: Start it with the hardened runtime notarization requires
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          signed="$RUNNER_TEMP/${{ matrix.binary }}"
+          cp build/desktop/${{ matrix.binary }} "$signed"
+          codesign --force --sign - --options runtime --timestamp=none "$signed"
+          codesign -dv "$signed" 2>&1 | grep -E 'flags'
+          python tests/desktop/smoke.py "$signed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            build/desktop/${{ matrix.binary }}
+            build/desktop/${{ matrix.binary }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [release, sidecar]
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the tested sidecars
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum -c ./*.sha256
+          {
+            echo "Sidecar executables for Windows x64, macOS 12+ (arm64 and x64) and Linux x64, each built and started on its platform from $GITHUB_SHA."
+            echo "The macOS binaries carry only the linker's ad-hoc signature: apps sign them when they are packaged."
+            echo
+            echo 'SHA-256:'
+            echo '```'
+            cat ./*.sha256
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Usenet desktop sidecars ${TAG#usenet-desktop-}" --notes-file "$RUNNER_TEMP/notes.md" ./*
