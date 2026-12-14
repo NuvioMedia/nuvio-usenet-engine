@@ -8,8 +8,8 @@ The canonical source and Android release repository is
 The engine turns an NZB and NNTP provider configuration into seekable HTTP media
 streams. It includes pipelined NNTP connections, SIMD yEnc decoding, lazy archive
 handling, file and episode selection, subtitles, and bounded in-memory article
-caching. Android binaries and the iOS library are distributed as versioned GitHub
-Release assets.
+caching. Android binaries, the iOS library and the desktop sidecars are
+distributed as versioned GitHub Release assets.
 
 This is a standalone sidecar process. The NuvioTV application supplies its
 settings, indexer searches, UI and player integration separately. See
@@ -110,6 +110,32 @@ it and runs it in a simulator for every pull request. On `main` it publishes the
 zip as release `usenet-ios-<source16>`, named after the same source digest as the
 Android manifest, when no release has that source yet. Releases are never
 replaced: apps pin a tag and the zip's checksum.
+
+## Desktop sidecars
+
+Desktop apps start the same `cmd/nuvio-usenet` executable as Android, with the
+same stdin bootstrap. Build one platform on that platform, with Go, CMake and a
+C++ compiler (MinGW-w64 on Windows, Xcode on macOS):
+
+```sh
+python3 scripts/build_desktop.py --target linux-x64   # or windows-x64, macos-arm64, macos-x64
+python3 tests/desktop/smoke.py build/desktop/nuvio-usenet-linux-x64
+```
+
+The script builds RapidYenc from `third_party/rapidyenc-native` and links it in
+place of the vendored upstream archive, without changing tracked files. It
+writes `build/desktop/nuvio-usenet-<target>` (`.exe` on Windows) and a SHA-256
+file, and fails if the binary needs a library that a user's system lacks: MinGW
+runtime DLLs on Windows, or anything outside the system on macOS. macOS builds
+target macOS 12 and carry only the linker's ad-hoc signature; apps sign them,
+with the hardened runtime, when they are packaged.
+
+The **Desktop sidecars** workflow builds every target on its own runner and
+starts it as an app does (on macOS also with the hardened runtime) for every
+pull request. On `main` it publishes them as release
+`usenet-desktop-<source16>`, named after the same source digest as the Android
+and iOS releases, when no release has that source yet. Releases are never
+replaced: apps pin a tag and each binary's checksum.
 
 ## Using the engine in NuvioTV
 
